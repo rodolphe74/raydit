@@ -1,10 +1,11 @@
 package rodoco.raydit.ui;
 
+import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Image;
 import java.awt.Insets;
-import java.awt.Taskbar;
+import java.awt.KeyboardFocusManager;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
 import java.io.IOException;
@@ -15,28 +16,34 @@ import java.util.Objects;
 import javax.imageio.ImageIO;
 import javax.swing.Action;
 import javax.swing.BorderFactory;
+import javax.swing.ButtonGroup;
 import javax.swing.ImageIcon;
 import javax.swing.JButton;
+import javax.swing.JCheckBoxMenuItem;
 import javax.swing.JComponent;
-import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JMenu;
 import javax.swing.JMenuBar;
 import javax.swing.JPanel;
 import javax.swing.JPopupMenu;
+import javax.swing.JRadioButtonMenuItem;
 import javax.swing.JTabbedPane;
+import javax.swing.SwingUtilities;
+
+import org.fife.ui.rsyntaxtextarea.RSyntaxTextArea;
 
 import rodoco.raydit.controller.ActionManager;
 
 public class EditorUiBuilder {
 
+	private static final int DEFAULT_TAB_SIZE = 4;
 	private final ActionManager actionManager;
 	private static final String DEFAULT_ICON_RESOURCE = "/images/typewriter_round.png";
+	private static final int[] TAB_SIZES = { 2, 4, 8 };
 
 	public EditorUiBuilder(ActionManager actionManager) {
 		this.actionManager = Objects.requireNonNull(actionManager, "actionManager requis");
 	}
-
 
 	public Image loadApplicationIcon() {
 		URL url = EditorFrame.class.getResource(DEFAULT_ICON_RESOURCE);
@@ -105,9 +112,98 @@ public class EditorUiBuilder {
 		addIfPresent(menu, "edit.selectAll");
 		addSeparatorIfNeeded(menu);
 		addIfPresent(menu, "edit.format");
+		menu.add(buildIndentationMenu());
 		addSeparatorIfNeeded(menu);
 		addIfPresent(menu, "edit.settings");
 		return menu;
+	}
+
+	public JMenu buildIndentationMenu() {
+		JMenu menu = new JMenu("Indentation");
+
+		JCheckBoxMenuItem spacesItem = new JCheckBoxMenuItem("Espaces au lieu de tabulations");
+		spacesItem.setSelected(false);
+		ButtonGroup sizeGroup = new ButtonGroup();
+		JRadioButtonMenuItem[] sizeItems = new JRadioButtonMenuItem[TAB_SIZES.length];
+
+		if (actionManager.hasAction("indent.tabsEmulated")) {
+			spacesItem.setAction(actionManager.getAction("indent.tabsEmulated"));
+			if (spacesItem.getText() == null || spacesItem.getText().isBlank()) {
+				spacesItem.setText("Espaces au lieu de tabulations");
+			}
+			spacesItem.setSelected(false);
+		} else {
+			spacesItem.addActionListener(e -> {
+				RSyntaxTextArea area = findFocusedTextArea();
+				if (area != null) {
+					area.setTabsEmulated(spacesItem.isSelected());
+				}
+			});
+		}
+		menu.add(spacesItem);
+		menu.addSeparator();
+
+		for (int i = 0; i < TAB_SIZES.length; i++) {
+			int size = TAB_SIZES[i];
+			String actionId = "indent.tabSize." + size;
+			JRadioButtonMenuItem item = new JRadioButtonMenuItem(size + " espaces");
+			if (actionManager.hasAction(actionId)) {
+				item.setAction(actionManager.getAction(actionId));
+				if (item.getText() == null || item.getText().isBlank()) {
+					item.setText(size + " espaces");
+				}
+			} else {
+				item.addActionListener(e -> {
+					RSyntaxTextArea area = findFocusedTextArea();
+					if (area != null) {
+						area.setTabSize(size);
+					}
+				});
+			}
+			if (size == DEFAULT_TAB_SIZE) {
+				item.setSelected(true);
+			}
+			sizeGroup.add(item);
+			sizeItems[i] = item;
+			menu.add(item);
+		}
+
+		menu.addMenuListener(new javax.swing.event.MenuListener() {
+			@Override
+			public void menuSelected(javax.swing.event.MenuEvent e) {
+				RSyntaxTextArea area = findFocusedTextArea();
+				if (area != null) {
+					spacesItem.setSelected(area.getTabsEmulated());
+					int currentSize = area.getTabSize();
+					for (int i = 0; i < TAB_SIZES.length; i++) {
+						if (TAB_SIZES[i] == currentSize) {
+							sizeItems[i].setSelected(true);
+						}
+					}
+				}
+			}
+
+			@Override
+			public void menuDeselected(javax.swing.event.MenuEvent e) {
+			}
+
+			@Override
+			public void menuCanceled(javax.swing.event.MenuEvent e) {
+			}
+		});
+
+		return menu;
+	}
+
+	private RSyntaxTextArea findFocusedTextArea() {
+		Component focusOwner = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
+		if (focusOwner instanceof RSyntaxTextArea area) {
+			return area;
+		}
+		if (focusOwner != null) {
+			return (RSyntaxTextArea) SwingUtilities.getAncestorOfClass(RSyntaxTextArea.class, focusOwner);
+		}
+		return null;
 	}
 
 	public JMenu buildViewMenu() {

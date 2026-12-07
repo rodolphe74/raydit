@@ -29,6 +29,8 @@ import rodoco.raydit.ui.StatusBar;
 
 public class EditorController {
 
+	private static final int[] TAB_SIZES = { 2, 4, 8 };
+
 	private final EditorModel model;
 	private final ActionManager actionManager;
 	private final EditorFrame view;
@@ -110,6 +112,23 @@ public class EditorController {
 		actionManager.registerAction("edit.settings", "Configuration...", null, "Ouvrir la configuration", null,
 				e -> JOptionPane.showMessageDialog(view, "Configuration à implémenter"));
 
+		// Indentation (Tab / Espaces & largeur)
+		actionManager.registerToggleAction("indent.tabsEmulated", "Espaces au lieu de tabulations", null,
+				"Insérer des espaces avec la touche Tab", null, view.isTabsEmulated(), enabled -> {
+					view.setTabsEmulated(enabled);
+					syncIndentationActions();
+					view.focusActiveEditorLater();
+				});
+
+		for (int size : TAB_SIZES) {
+			actionManager.registerAction("indent.tabSize." + size, size + " espaces", null,
+					"Définir la largeur de tabulation à " + size + " espaces", null, e -> {
+						view.setTabSize(size);
+						syncIndentationActions();
+						view.focusActiveEditorLater();
+					});
+		}
+
 		// Affichage (toggle)
 		actionManager.registerToggleAction("view.folding", "Pliage de code", null,
 				"Activer ou désactiver le pliage de code",
@@ -175,6 +194,15 @@ public class EditorController {
 		actionManager.setSelected("view.folding", model.isCodeFoldingEnabled());
 		actionManager.setSelected("view.wordWrap", model.isWordWrapEnabled());
 		actionManager.setEnabled("file.save", model.isDirty());
+		syncIndentationActions();
+	}
+
+	private void syncIndentationActions() {
+		actionManager.setSelected("indent.tabsEmulated", view.isTabsEmulated());
+		int currentTabSize = view.getTabSize();
+		for (int size : TAB_SIZES) {
+			actionManager.setSelected("indent.tabSize." + size, currentTabSize == size);
+		}
 	}
 
 	private void newDocument() {

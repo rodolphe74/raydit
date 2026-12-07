@@ -39,6 +39,7 @@ import rodoco.raydit.model.SyntaxLanguage;
 public class EditorFrame extends JFrame {
 
 	private static final long serialVersionUID = 5338948734963459563L;
+	private static final int DEFAULT_TAB_SIZE = 4;
 
 	private static final class EditorPaneEntry {
 		final RSyntaxTextArea textArea;
@@ -49,6 +50,10 @@ public class EditorFrame extends JFrame {
 		EditorPaneEntry(RSyntaxTextArea textArea, RTextScrollPane scrollPane, DocumentListener documentListener,
 				CaretListener caretListener) {
 			this.textArea = textArea;
+			
+			textArea.setWhitespaceVisible(true);
+			textArea.setEOLMarkersVisible(true);
+			
 			this.scrollPane = scrollPane;
 			this.documentListener = documentListener;
 			this.caretListener = caretListener;
@@ -62,6 +67,8 @@ public class EditorFrame extends JFrame {
 
 	private StatusBar statusBar;
 	private LineEnding activeLineEnding = LineEnding.LF;
+	private boolean tabsEmulated = false;
+	private int tabSize = DEFAULT_TAB_SIZE;
 	private boolean updatingFromModel;
 	private boolean syncingTabs;
 	private boolean updatingTextProgrammatically;
@@ -104,6 +111,40 @@ public class EditorFrame extends JFrame {
 		setMinimumSize(new Dimension(600, 400));
 		setSize(1000, 700);
 		setLocationRelativeTo(null);
+	}
+
+	public boolean isTabsEmulated() {
+		return tabsEmulated;
+	}
+
+	public void setTabsEmulated(boolean tabsEmulated) {
+		this.tabsEmulated = tabsEmulated;
+		for (EditorPaneEntry entry : tabEditors.values()) {
+			if (entry.textArea.getTabsEmulated() != tabsEmulated) {
+				entry.textArea.setTabsEmulated(tabsEmulated);
+			}
+		}
+	}
+
+	public int getTabSize() {
+		return tabSize;
+	}
+
+	public void setTabSize(int tabSize) {
+		if (tabSize <= 0) {
+			return;
+		}
+		this.tabSize = tabSize;
+		for (EditorPaneEntry entry : tabEditors.values()) {
+			if (entry.textArea.getTabSize() != tabSize) {
+				entry.textArea.setTabSize(tabSize);
+			}
+		}
+	}
+
+	private void applyTabSettings(RSyntaxTextArea area) {
+		area.setTabsEmulated(tabsEmulated);
+		area.setTabSize(tabSize);
 	}
 
 	public void focusActiveEditor() {
@@ -155,6 +196,10 @@ public class EditorFrame extends JFrame {
 		}
 
 		syncTabsWithModel(model);
+
+		for (EditorPaneEntry entry : tabEditors.values()) {
+			applyTabSettings(entry.textArea);
+		}
 
 		String prefix = model.isDirty() ? "*" : "";
 		setTitle("Raydit — " + prefix + model.getDocumentTitle());
@@ -296,6 +341,8 @@ public class EditorFrame extends JFrame {
 		} catch (IOException e) {
 			e.printStackTrace();
 		}
+
+		applyTabSettings(area);
 
 		RTextScrollPane scroll = new RTextScrollPane(area);
 		scroll.setFoldIndicatorEnabled(true);

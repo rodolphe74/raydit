@@ -20,9 +20,10 @@ public class EditorModel {
 	private final List<DocumentTab> tabs = new ArrayList<>();
 	private int activeTabIndex = -1;
 	private int nextUntitledNumber = 1;
-
 	private boolean codeFoldingEnabled = true;
 	private boolean wordWrapEnabled;
+	private boolean tabsEmulated = false;
+	private int tabSize = 4;
 
 	private final List<EditorModelListener> listeners = new ArrayList<>();
 
@@ -322,6 +323,24 @@ public class EditorModel {
 		}
 	}
 
+	public boolean isTabsEmulated() {
+		return tabsEmulated;
+	}
+
+	public void setTabsEmulated(boolean tabsEmulated) {
+		this.tabsEmulated = tabsEmulated;
+	}
+
+	public int getTabSize() {
+		return tabSize;
+	}
+
+	public void setTabSize(int tabSize) {
+		if (tabSize > 0) {
+			this.tabSize = tabSize;
+		}
+	}
+	
 	/**
 	 * Enregistre un observateur afin d'être averti des modifications du modèle.
 	 *
