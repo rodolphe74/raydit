@@ -19,6 +19,7 @@ import javax.swing.KeyStroke;
 
 import rodoco.raydit.model.DocumentTab;
 import rodoco.raydit.model.EditorModel;
+import rodoco.raydit.model.LineEnding;
 import rodoco.raydit.model.SyntaxLanguage;
 import rodoco.raydit.service.DocumentIoService;
 import rodoco.raydit.ui.CharsetChooserAccessory;
@@ -59,14 +60,13 @@ public class EditorController {
 			}
 		});
 		view.setStatusBar(statusBar);
-
+		view.applyApplicationIcon();
 		view.refreshTabActions();
 		actionManager.bindShortcuts(view.getRootPane());
 	}
 
 	private void registerActions() {
-		int menuMask = Toolkit.getDefaultToolkit()
-			.getMenuShortcutKeyMaskEx();
+		int menuMask = Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx();
 
 		// Fichier
 		actionManager.registerAction("file.new", "Nouveau", null, "Nouveau document",
@@ -192,8 +192,7 @@ public class EditorController {
 
 		JFileChooser chooser = new JFileChooser();
 		if (current != null && current.getFilePath() != null) {
-			chooser.setSelectedFile(current.getFilePath()
-				.toFile());
+			chooser.setSelectedFile(current.getFilePath().toFile());
 		}
 
 		Charset defaultCharset = (current != null && current.getFilePath() != null)
@@ -205,22 +204,22 @@ public class EditorController {
 			return;
 		}
 
-		Path target = chooser.getSelectedFile()
-			.toPath();
+		Path target = chooser.getSelectedFile().toPath();
 		try {
-			String content = ioService.readFile(target, selectedCharset);
+			DocumentIoService.LoadedDocument loaded = ioService.readDocument(target, selectedCharset);
 			SyntaxLanguage detected = ioService.detectLanguage(target);
 
-			DocumentTab tab = (current != null && !current.isDirty() && current.getFilePath() == null && view.getCode()
-				.isEmpty()) ? current : model.addNewTab();
+			DocumentTab tab = (current != null && !current.isDirty() && current.getFilePath() == null
+					&& view.getCode().isEmpty()) ? current : model.addNewTab();
 
 			tab.setFilePath(target);
-			tab.setContent(content);
+			tab.setContent(loaded.content());
 			tab.setLanguage(detected);
+			tab.setLineEnding(loaded.lineEnding());
 			tab.setDirty(false);
 			fileCharsets.put(target, selectedCharset);
 
-			view.setCode(content);
+			view.setCode(loaded.content());
 			model.notifyChanged();
 		} catch (IOException ex) {
 			JOptionPane.showMessageDialog(view, "Impossible d'ouvrir le fichier : " + ex.getMessage(),
@@ -237,10 +236,8 @@ public class EditorController {
 
 		JFileChooser chooser = new JFileChooser();
 		if (current.getFilePath() != null) {
-			chooser.setSelectedFile(current.getFilePath()
-				.toFile());
-		} else if (current.getTitle() != null && !current.getTitle()
-			.isBlank()) {
+			chooser.setSelectedFile(current.getFilePath().toFile());
+		} else if (current.getTitle() != null && !current.getTitle().isBlank()) {
 			chooser.setSelectedFile(new java.io.File(current.getTitle()));
 		}
 
@@ -253,17 +250,14 @@ public class EditorController {
 			return;
 		}
 
-		writeTabToPath(current, chooser.getSelectedFile()
-			.toPath(), selectedCharset);
+		writeTabToPath(current, chooser.getSelectedFile().toPath(), selectedCharset);
 	}
 
 	private void closeTabWithConfirmation(int index) {
-		if (index < 0 || index >= model.getTabs()
-			.size()) {
+		if (index < 0 || index >= model.getTabs().size()) {
 			return;
 		}
-		DocumentTab tab = model.getTabs()
-			.get(index);
+		DocumentTab tab = model.getTabs().get(index);
 		if (tab.isDirty()) {
 			if (index == model.getActiveTabIndex()) {
 				view.flushActiveEditorContent(tab);
@@ -283,8 +277,7 @@ public class EditorController {
 					if (selectedCharset == null || chooser.getSelectedFile() == null) {
 						return;
 					}
-					writeTabToPath(tab, chooser.getSelectedFile()
-						.toPath(), selectedCharset);
+					writeTabToPath(tab, chooser.getSelectedFile().toPath(), selectedCharset);
 				} else {
 					Charset charset = fileCharsets.getOrDefault(tab.getFilePath(), Charset.defaultCharset());
 					writeTabToPath(tab, tab.getFilePath(), charset);
@@ -319,16 +312,17 @@ public class EditorController {
 	private void writeTabToPath(DocumentTab tab, Path target, Charset targetCharset) {
 		Charset effectiveCharset = (targetCharset != null) ? targetCharset : Charset.defaultCharset();
 		String content = (tab.getContent() != null) ? tab.getContent() : "";
+		LineEnding ending = tab.getLineEnding();
 
 		try {
-			ioService.writeFile(target, content, effectiveCharset);
+			ioService.writeFile(target, content, effectiveCharset, ending);
 			applySavedState(tab, target, effectiveCharset);
 		} catch (CharacterCodingException ex) {
 			int choice = JOptionPane.showConfirmDialog(view, ex.getMessage() + "\nEnregistrer quand même en UTF-8 ?",
 					"Encodage incompatible", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
 			if (choice == JOptionPane.YES_OPTION) {
 				try {
-					ioService.writeFile(target, content, StandardCharsets.UTF_8);
+					ioService.writeFile(target, content, StandardCharsets.UTF_8, ending);
 					applySavedState(tab, target, StandardCharsets.UTF_8);
 				} catch (IOException innerEx) {
 					JOptionPane.showMessageDialog(view, "Erreur d'enregistrement : " + innerEx.getMessage(), "Erreur",
@@ -342,8 +336,7 @@ public class EditorController {
 	}
 
 	private void applySavedState(DocumentTab tab, Path target, Charset usedCharset) {
-		if (tab.getFilePath() != null && !tab.getFilePath()
-			.equals(target)) {
+		if (tab.getFilePath() != null && !tab.getFilePath().equals(target)) {
 			fileCharsets.remove(tab.getFilePath());
 		}
 		fileCharsets.put(target, usedCharset);

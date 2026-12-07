@@ -3,6 +3,8 @@ package rodoco.raydit.ui;
 import java.awt.BorderLayout;
 import java.awt.Component;
 import java.awt.Dimension;
+import java.awt.Image;
+import java.awt.Taskbar;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.Charset;
@@ -31,6 +33,7 @@ import rodoco.raydit.controller.ActionManager;
 import rodoco.raydit.main.Raydit;
 import rodoco.raydit.model.DocumentTab;
 import rodoco.raydit.model.EditorModel;
+import rodoco.raydit.model.LineEnding;
 import rodoco.raydit.model.SyntaxLanguage;
 
 public class EditorFrame extends JFrame {
@@ -58,6 +61,7 @@ public class EditorFrame extends JFrame {
 	private final Map<DocumentTab, EditorPaneEntry> tabEditors = new IdentityHashMap<>();
 
 	private StatusBar statusBar;
+	private LineEnding activeLineEnding = LineEnding.LF;
 	private boolean updatingFromModel;
 	private boolean syncingTabs;
 	private boolean updatingTextProgrammatically;
@@ -168,6 +172,9 @@ public class EditorFrame extends JFrame {
 		activeArea.setLineWrap(model.isWordWrapEnabled());
 
 		SyntaxLanguage lang = model.getLanguage();
+		LineEnding ending = model.getLineEnding();
+		this.activeLineEnding = (ending != null) ? ending : LineEnding.LF;
+
 		if (lang != null) {
 			String targetStyle = lang.getSyntaxStyle();
 			if (!Objects.equals(activeArea.getSyntaxEditingStyle(), targetStyle)) {
@@ -181,6 +188,7 @@ public class EditorFrame extends JFrame {
 				if (lang != null) {
 					statusBar.setLanguage(lang);
 				}
+				statusBar.setEolStyle(this.activeLineEnding.label());
 				statusBar.setCharset(Charset.defaultCharset());
 			} finally {
 				updatingFromModel = false;
@@ -205,8 +213,7 @@ public class EditorFrame extends JFrame {
 			for (DocumentTab removed : removedTabs) {
 				EditorPaneEntry entry = tabEditors.remove(removed);
 				if (entry != null) {
-					entry.textArea.getDocument()
-						.removeDocumentListener(entry.documentListener);
+					entry.textArea.getDocument().removeDocumentListener(entry.documentListener);
 					entry.textArea.removeCaretListener(entry.caretListener);
 					int idx = tabbedPane.indexOfComponent(entry.scrollPane);
 					if (idx >= 0) {
@@ -259,11 +266,9 @@ public class EditorFrame extends JFrame {
 					}
 
 					String targetContent = activeTab.getContent() != null ? activeTab.getContent() : "";
-					if (!activeEntry.textArea.getText()
-						.equals(targetContent)) {
+					if (!activeEntry.textArea.getText().equals(targetContent)) {
 						int caretPos = Math.min(activeEntry.textArea.getCaretPosition(), targetContent.length());
-						boolean wasEmptyBeforeLoad = activeEntry.textArea.getText()
-							.isEmpty() && !activeTab.isDirty();
+						boolean wasEmptyBeforeLoad = activeEntry.textArea.getText().isEmpty() && !activeTab.isDirty();
 						setTextProgrammatically(activeEntry.textArea, targetContent);
 						activeEntry.textArea.setCaretPosition(caretPos);
 						if (wasEmptyBeforeLoad) {
@@ -281,8 +286,7 @@ public class EditorFrame extends JFrame {
 		RSyntaxTextArea area = new RSyntaxTextArea(24, 80);
 		area.setCodeFoldingEnabled(true);
 		area.setAntiAliasingEnabled(true);
-		area.setSyntaxEditingStyle(tab.getLanguage()
-			.getSyntaxStyle());
+		area.setSyntaxEditingStyle(tab.getLanguage().getSyntaxStyle());
 
 		try (InputStream in = Raydit.class.getResourceAsStream("/org/fife/ui/rsyntaxtextarea/themes/monokai.xml")) {
 			if (in != null) {
@@ -315,8 +319,7 @@ public class EditorFrame extends JFrame {
 				refreshStatusBarForEditor(area);
 			}
 		};
-		area.getDocument()
-			.addDocumentListener(docListener);
+		area.getDocument().addDocumentListener(docListener);
 
 		CaretListener caretListener = new CaretListener() {
 			@Override
@@ -451,8 +454,7 @@ public class EditorFrame extends JFrame {
 			return;
 		}
 
-		int length = editor.getDocument()
-			.getLength();
+		int length = editor.getDocument().getLength();
 		int lines = Math.max(1, editor.getLineCount());
 		statusBar.setDocumentStats(length, lines);
 
@@ -466,15 +468,11 @@ public class EditorFrame extends JFrame {
 			col = 1;
 		}
 		statusBar.setCaretPosition(line, col, caretPos + 1);
-
-		String text = editor.getText();
-		String eol = (text != null && text.contains("\r\n")) ? "CRLF" : "LF";
-		statusBar.setEolStyle(eol);
+		statusBar.setEolStyle(activeLineEnding.label());
 
 		boolean overwrite = false;
 		try {
-			var method = editor.getClass()
-				.getMethod("getOverwriteEnabled");
+			var method = editor.getClass().getMethod("getOverwriteEnabled");
 			Object val = method.invoke(editor);
 			if (val instanceof Boolean b) {
 				overwrite = b;
@@ -491,4 +489,26 @@ public class EditorFrame extends JFrame {
 	public void refreshStatusBar() {
 		refreshStatusBarForEditor(getActiveTextArea());
 	}
+
+	public void applyApplicationIcon() {
+
+		Image icon = uiBuilder.loadApplicationIcon();
+		if (icon == null) {
+			return;
+		}
+
+		setIconImage(icon);
+
+		if (Taskbar.isTaskbarSupported()) {
+			Taskbar taskbar = Taskbar.getTaskbar();
+			if (taskbar.isSupported(Taskbar.Feature.ICON_IMAGE)) {
+				try {
+					taskbar.setIconImage(icon);
+				} catch (SecurityException | UnsupportedOperationException ignored) {
+					// Repli silencieux si le système hôte refuse l'icône
+				}
+			}
+		}
+	}
+
 }

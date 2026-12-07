@@ -12,6 +12,7 @@ public class DocumentTab {
 	private boolean dirty;
 	private SyntaxLanguage language;
 	private Path filePath;
+	private LineEnding lineEnding = LineEnding.LF;
 
 	public DocumentTab(String title) {
 		this(title, "", SyntaxLanguage.PLAIN_TEXT, StandardCharsets.UTF_8, null);
@@ -67,9 +68,16 @@ public class DocumentTab {
 	public void setFilePath(Path filePath) {
 		this.filePath = filePath;
 		if (filePath != null && filePath.getFileName() != null) {
-			setTitle(filePath.getFileName()
-				.toString());
+			setTitle(filePath.getFileName().toString());
 		}
+	}
+
+	public LineEnding getLineEnding() {
+		return (lineEnding != null) ? lineEnding : LineEnding.LF;
+	}
+
+	public void setLineEnding(LineEnding lineEnding) {
+		this.lineEnding = (lineEnding != null) ? lineEnding : LineEnding.LF;
 	}
 
 	@Override

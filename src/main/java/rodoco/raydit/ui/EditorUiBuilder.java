@@ -2,15 +2,23 @@ package rodoco.raydit.ui;
 
 import java.awt.Dimension;
 import java.awt.FlowLayout;
+import java.awt.Image;
 import java.awt.Insets;
+import java.awt.Taskbar;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URL;
 import java.util.Objects;
 
+import javax.imageio.ImageIO;
 import javax.swing.Action;
 import javax.swing.BorderFactory;
+import javax.swing.ImageIcon;
 import javax.swing.JButton;
 import javax.swing.JComponent;
+import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JMenu;
 import javax.swing.JMenuBar;
@@ -23,9 +31,27 @@ import rodoco.raydit.controller.ActionManager;
 public class EditorUiBuilder {
 
 	private final ActionManager actionManager;
+	private static final String DEFAULT_ICON_RESOURCE = "/images/typewriter_round.png";
 
 	public EditorUiBuilder(ActionManager actionManager) {
 		this.actionManager = Objects.requireNonNull(actionManager, "actionManager requis");
+	}
+
+
+	public Image loadApplicationIcon() {
+		URL url = EditorFrame.class.getResource(DEFAULT_ICON_RESOURCE);
+		if (url != null) {
+			return new ImageIcon(url).getImage();
+		}
+
+		try (InputStream in = EditorFrame.class.getResourceAsStream(DEFAULT_ICON_RESOURCE)) {
+			if (in != null) {
+				return ImageIO.read(in);
+			}
+		} catch (IOException ignored) {
+			// Icône optionnelle : ne bloque pas l'ouverture de l'éditeur
+		}
+		return null;
 	}
 
 	public JMenuBar buildMenuBar() {

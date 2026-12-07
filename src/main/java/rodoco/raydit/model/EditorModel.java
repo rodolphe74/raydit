@@ -127,15 +127,32 @@ public class EditorModel {
 	 * @return l'onglet mis à jour ou créé
 	 */
 	public DocumentTab openDocumentTab(Path filePath, String content, SyntaxLanguage language, Charset charset) {
+		return openDocumentTab(filePath, content, language, charset, LineEnding.LF);
+	}
+
+	/**
+	 * Charge un document dans l'onglet actif (s'il est vierge et non modifié) ou
+	 * dans un nouvel onglet avec son style de fin de ligne, puis notifie une seule
+	 * fois les observateurs.
+	 *
+	 * @param filePath   chemin du fichier chargé
+	 * @param content    contenu texte décodé
+	 * @param language   langage de coloration syntaxique détecté
+	 * @param charset    encodage utilisé pour la lecture
+	 * @param lineEnding style de fin de ligne détecté
+	 * @return l'onglet mis à jour ou créé
+	 */
+	public DocumentTab openDocumentTab(Path filePath, String content, SyntaxLanguage language, Charset charset,
+			LineEnding lineEnding) {
 		DocumentTab current = getActiveTab();
 		boolean reuseCurrent = current != null && !current.isDirty() && current.getFilePath() == null
-				&& current.getContent()
-					.isEmpty();
+				&& current.getContent().isEmpty();
 
 		DocumentTab targetTab = reuseCurrent ? current : new DocumentTab("Nouveau document");
 		targetTab.setFilePath(filePath);
 		targetTab.setContent(content);
 		targetTab.setLanguage(language);
+		targetTab.setLineEnding(lineEnding);
 		targetTab.setDirty(false);
 
 		if (!reuseCurrent) {
@@ -227,6 +244,36 @@ public class EditorModel {
 		SyntaxLanguage safeLang = (language != null) ? language : SyntaxLanguage.PLAIN_TEXT;
 		if (tab.getLanguage() != safeLang) {
 			tab.setLanguage(safeLang);
+			notifyListeners();
+		}
+	}
+
+	/**
+	 * Retourne le style de fin de ligne associé à l'onglet actif, ou
+	 * {@link LineEnding#LF} par défaut.
+	 *
+	 * @return fin de ligne courante du document actif
+	 */
+	public LineEnding getLineEnding() {
+		DocumentTab tab = getActiveTab();
+		return (tab != null && tab.getLineEnding() != null) ? tab.getLineEnding() : LineEnding.LF;
+	}
+
+	/**
+	 * Définit le style de fin de ligne de l'onglet actif et notifie les
+	 * observateurs s'il change. Une valeur {@code null} correspond à
+	 * {@link LineEnding#LF}.
+	 *
+	 * @param lineEnding style de fin de ligne à appliquer au document actif
+	 */
+	public void setLineEnding(LineEnding lineEnding) {
+		DocumentTab tab = getActiveTab();
+		if (tab == null) {
+			return;
+		}
+		LineEnding safeEnding = (lineEnding != null) ? lineEnding : LineEnding.LF;
+		if (tab.getLineEnding() != safeEnding) {
+			tab.setLineEnding(safeEnding);
 			notifyListeners();
 		}
 	}
