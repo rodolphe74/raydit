@@ -8,10 +8,10 @@ public enum SyntaxLanguage {
 	C("C", SyntaxConstants.SYNTAX_STYLE_C, List.of(".c", ".h")),
 	CPP("C++", SyntaxConstants.SYNTAX_STYLE_CPLUSPLUS, List.of(".cpp", ".cxx", ".cc", ".hpp", ".hxx")),
 	PYTHON("Python", SyntaxConstants.SYNTAX_STYLE_PYTHON, List.of(".py")),
-	POVRAY("POV-Ray", SyntaxConstants.SYNTAX_STYLE_NONE, List.of(".pov", ".inc")),
+	POVRAY("POV-Ray", "text/povray", List.of(".pov", ".inc")),
 	XML("XML", SyntaxConstants.SYNTAX_STYLE_XML, List.of(".xml", ".xsd", ".xsl")),
 	JSON("JSON", SyntaxConstants.SYNTAX_STYLE_JSON, List.of(".json")),
-	CMAKE("CMake", SyntaxConstants.SYNTAX_STYLE_NONE, List.of(".cmake")),
+	CMAKE("CMake", "text/cmake", List.of(".cmake")),
 	PLAIN_TEXT("Texte brut", SyntaxConstants.SYNTAX_STYLE_NONE, List.of(".txt"));
 
 	private final String displayName;
