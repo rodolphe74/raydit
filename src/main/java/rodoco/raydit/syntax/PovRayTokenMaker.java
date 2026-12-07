@@ -21,7 +21,6 @@ public class PovRayTokenMaker extends LexerTokenMaker {
 
 	@Override
 	public boolean getShouldIndentNextLineAfter(Token token) {
-		return true;
+		return token != null && (token.isLeftCurly() || "{".equals(token.getLexeme()));
 	}
-
 }
