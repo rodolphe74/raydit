@@ -1,0 +1,65 @@
+┌─────────────────────────────────────────────────────────────────────────┐
+│                             UI (Vue Swing)                              │
+│                                                                         │
+│  ┌────────────────┐   ┌───────────────────────┐   ┌──────────────────┐  │
+│  │  EditorFrame   │   │    EditorUiBuilder    │   │    StatusBar     │  │
+│  │ (onglets, zone │◄──┤ (menus, actions,      │   │ (langage, stats, │  │
+│  │  RSyntaxText)  │   │  barre d'état)        │   │  UTF-16 fixe)    │  │
+│  └───────▲────────┘   └───────────────────────┘   └────────▲─────────┘  │
+│          │                                                 │            │
+│          │  callbacks (modif, sélection,                   │  maj état  │
+│          │  fermeture onglet) / applyModel()               │            │
+│          │                                         ┌───────┴─────────┐  │
+│          │                                         │CharsetChooser-  │  │
+│          │                                         │Accessory        │  │
+│          │                                         │inline JComboBox │  │
+│          │                                         │ sur JFileChooser│  │
+│          │                                         └──────▲──────────┘  │
+└──────────┼────────────────────────────────────────────────┼─────────────┘
+           │                                                │
+           │ (envoie événements / reçoit mise à jour)       │ showOpen/Save
+┌──────────▼────────────────────────────────────────────────▼────────────┐
+│                        CONTROLLER (Orchestration)                      │
+│                                                                        │
+│                        ┌──────────────────────┐                        │
+│                        │   EditorController   │                        │
+│                        │ • ActionManager      │                        │
+│                        │ • fileCharsets (Map) │                        │
+│                        └──────┬────────┬──────┘                        │
+└───────────────────────────────┼────────┼───────────────────────────────┘
+                                │        │
+       lecture / écriture /     │        │  état onglets & documents
+       détection langage        │        │
+                                ▼        ▼
+┌──────────────────────────────────┐  ┌──────────────────────────────────┐
+│      SERVICE (E/S & Encodage)    │  │        MODEL (État métier)       │
+│                                  │  │                                  │
+│      ┌────────────────────┐      │  │  ┌────────────┐  ┌────────────┐  │
+│      │  DocumentIoService │      │  │  │EditorModel │◄─┤DocumentTab │  │
+│      │ • UnicodeReader    │      │  │  │ (listeners,│  │ (titre,    │  │
+│      │ • UnicodeWriter    │      │  │  │  onglet    │  │  chemin,   │  │
+│      │ • CharsetEncoder   │      │  │  │  actif)    │  │  contenu,  │  │
+│      │   (REPORT)         │      │  │  └────────────┘  │  langage,  │  │
+│      │ • detectLanguage() │      │  │                  │  dirty)    │  │
+│      └────────────────────┘      │  │                  └────────────┘  │
+└──────────────────────────────────┘  │         ┌────────────────┐       │
+                                      │         │SyntaxLanguage  │       │
+                                      │         └────────────────┘       │
+                                      └──────────────────────────────────┘
+                                      
+Flux d'exécution principaux
+* Ouverture (openDocument)
+   * EditorController demande à EditorFrame de synchroniser le contenu de l'onglet actif (flushActiveEditorContent), puis ouvre JFileChooser via CharsetChooserAccessory.showOpenDialog(...) (avec UTF-8 ou l'encodage connu en défaut).
+   * Il appelle DocumentIoService.readFile(...) (UnicodeReader) pour décoder le fichier vers la mémoire UTF-16 (RSyntaxTextArea) et detectLanguage(...) pour déterminer le SyntaxLanguage.
+   * Il met à jour le DocumentTab courant ou crée un nouvel onglet dans EditorModel, mémorise le Charset choisi dans fileCharsets, puis notifie la vue.
+* Enregistrement et « Enregistrer sous » (saveDocument / saveDocumentAs / writeTabToPath)
+   * EditorController récupère le texte courant via EditorFrame et détermine le Charset cible (choisi dans le dialogue pour Enregistrer sous, ou récupéré dans fileCharsets / Charset.defaultCharset() pour un enregistrement direct).
+   * DocumentIoService.writeFile(...) valide strictement la représentabilité des caractères (CharsetEncoder en mode REPORT) et écrit avec UnicodeWriter.
+   * En cas d'CharacterCodingException, le contrôleur propose un repli en StandardCharsets.UTF_8 ; une fois l'écriture réussie, applySavedState(...) met à jour le DocumentTab, fileCharsets et EditorModel.
+* Fermeture d'onglet (closeTabWithConfirmation)
+   * Déclenchée par EditorFrame via le callback onTabClosed.
+   * Si tab.isDirty() est vrai, le contrôleur demande confirmation (JOptionPane).
+   * Si l'utilisateur choisit d'enregistrer, la méthode passe par CharsetChooserAccessory.showSaveDialog(...) (si aucun chemin n'existe) puis writeTabToPath(...) avant d'autoriser model.closeTab(index).
+* Synchronisation continue de la vue et de la barre d'état
+   * Toute modification de EditorModel déclenche syncAllFromModel(), qui appelle view.applyModel(model) et synchronise l'état des actions (ActionManager).
+   * StatusBar affiche en permanence UTF-16 pour l'encodage interne de l'éditeur tout en reflétant le SyntaxLanguage, la position du curseur, les statistiques du document, les fins de ligne et le mode (INS / OVR).
