@@ -3,6 +3,8 @@ package rodoco.raydit.controller;
 import java.awt.Toolkit;
 import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
 import java.io.IOException;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
@@ -17,8 +19,11 @@ import javax.swing.JFileChooser;
 import javax.swing.JOptionPane;
 import javax.swing.KeyStroke;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import rodoco.raydit.model.DocumentTab;
-import rodoco.raydit.model.EditorModel;
+import rodoco.raydit.model.EditorPreferences;
 import rodoco.raydit.model.LineEnding;
 import rodoco.raydit.model.SyntaxLanguage;
 import rodoco.raydit.service.DocumentIoService;
@@ -29,26 +34,24 @@ import rodoco.raydit.ui.StatusBar;
 
 public class EditorController {
 
+	private static final Logger LOGGER = LoggerFactory.getLogger(EditorController.class);
 	private static final int[] TAB_SIZES = { 2, 4, 8 };
 
-	private final EditorModel model;
 	private final ActionManager actionManager;
 	private final EditorFrame view;
 	private final EditorUiBuilder uiBuilder;
 	private final DocumentIoService ioService = new DocumentIoService();
 	private final Map<Path, Charset> fileCharsets = new HashMap<>();
 
-	public EditorController(EditorModel model, ActionManager actionManager, EditorFrame view,
-			EditorUiBuilder uiBuilder) {
-		this.model = Objects.requireNonNull(model, "model requis");
+	public EditorController(ActionManager actionManager, EditorFrame view, EditorUiBuilder uiBuilder) {
 		this.actionManager = Objects.requireNonNull(actionManager, "actionManager requis");
 		this.view = Objects.requireNonNull(view, "view requis");
 		this.uiBuilder = Objects.requireNonNull(uiBuilder, "uiBuilder requis");
 
 		registerActions();
 		installChrome();
-		bindModelToViewAndActions();
-		syncAllFromModel();
+		bindViewCallbacks();
+		syncActionStates();
 		view.refreshStatusBar();
 	}
 
@@ -57,8 +60,8 @@ public class EditorController {
 
 		StatusBar statusBar = uiBuilder.buildStatusBar();
 		statusBar.setOnLanguageSelected(lang -> {
-			if (!view.isUpdatingFromModel()) {
-				model.setLanguage(lang);
+			if (!view.isUpdatingProgrammatically()) {
+				view.setActiveLanguage(lang);
 			}
 		});
 		view.setStatusBar(statusBar);
@@ -84,7 +87,10 @@ public class EditorController {
 				KeyStroke.getKeyStroke(KeyEvent.VK_S, menuMask | InputEvent.SHIFT_DOWN_MASK), e -> saveDocumentAs());
 
 		actionManager.registerAction("file.exit", "Quitter", null, "Quitter l'application",
-				KeyStroke.getKeyStroke(KeyEvent.VK_Q, menuMask), e -> view.dispose());
+				KeyStroke.getKeyStroke(KeyEvent.VK_Q, menuMask), e -> {
+					savePreferencesQuietly();
+					view.dispose();
+				});
 
 		// Édition
 		actionManager.registerAction("edit.undo", "Annuler", null, "Annuler la dernière modification",
@@ -112,7 +118,7 @@ public class EditorController {
 		actionManager.registerAction("edit.settings", "Configuration...", null, "Ouvrir la configuration", null,
 				e -> JOptionPane.showMessageDialog(view, "Configuration à implémenter"));
 
-		// Indentation (Tab / Espaces & largeur)
+		// Indentation
 		actionManager.registerToggleAction("indent.tabsEmulated", "Espaces au lieu de tabulations", null,
 				"Insérer des espaces avec la touche Tab", null, view.isTabsEmulated(), enabled -> {
 					view.setTabsEmulated(enabled);
@@ -129,24 +135,29 @@ public class EditorController {
 					});
 		}
 
-		// Affichage (toggle)
+		// Affichage
 		actionManager.registerToggleAction("view.folding", "Pliage de code", null,
 				"Activer ou désactiver le pliage de code",
-				KeyStroke.getKeyStroke(KeyEvent.VK_P, menuMask | InputEvent.ALT_DOWN_MASK),
-				model.isCodeFoldingEnabled(), enabled -> model.setCodeFoldingEnabled(enabled));
+				KeyStroke.getKeyStroke(KeyEvent.VK_P, menuMask | InputEvent.ALT_DOWN_MASK), view.isCodeFoldingEnabled(),
+				enabled -> {
+					view.setCodeFoldingEnabled(enabled);
+					actionManager.setSelected("view.folding", enabled);
+				});
 
 		actionManager.registerToggleAction("view.wordWrap", "Retour à la ligne", null,
 				"Activer ou désactiver le retour à la ligne",
-				KeyStroke.getKeyStroke(KeyEvent.VK_W, menuMask | InputEvent.ALT_DOWN_MASK), model.isWordWrapEnabled(),
-				enabled -> model.setWordWrapEnabled(enabled));
+				KeyStroke.getKeyStroke(KeyEvent.VK_W, menuMask | InputEvent.ALT_DOWN_MASK), view.isWordWrapEnabled(),
+				enabled -> {
+					view.setWordWrapEnabled(enabled);
+					actionManager.setSelected("view.wordWrap", enabled);
+				});
 
 		actionManager.registerAction("view.language", "Langage", null, "Changer la coloration syntaxique", null, e -> {
 			Object source = e.getSource();
-			if (source instanceof JComboBox<?>) {
-				JComboBox<?> combo = (JComboBox<?>) source;
+			if (source instanceof JComboBox<?> combo) {
 				Object selected = combo.getSelectedItem();
-				if (selected instanceof SyntaxLanguage && !view.isUpdatingFromModel()) {
-					model.setLanguage((SyntaxLanguage) selected);
+				if (selected instanceof SyntaxLanguage lang && !view.isUpdatingProgrammatically()) {
+					view.setActiveLanguage(lang);
 				}
 			}
 		});
@@ -158,43 +169,50 @@ public class EditorController {
 
 		// Tabs
 		actionManager.registerAction("tab.new", "Nouvel onglet", null, "Ouvrir un nouvel onglet",
-				KeyStroke.getKeyStroke(KeyEvent.VK_T, menuMask), e -> {
-					DocumentTab current = model.getActiveTab();
-					if (current != null) {
-						view.flushActiveEditorContent(current);
-					}
-					model.addNewTab();
-				});
+				KeyStroke.getKeyStroke(KeyEvent.VK_T, menuMask), e -> newDocument());
 
 		actionManager.registerAction("tab.close", "Fermer l'onglet", null, "Fermer l'onglet actif",
-				KeyStroke.getKeyStroke(KeyEvent.VK_W, menuMask), e -> model.closeTab(model.getActiveTabIndex()));
+				KeyStroke.getKeyStroke(KeyEvent.VK_W, menuMask),
+				e -> closeTabWithConfirmation(view.getActiveTabIndex()));
 	}
 
-	private void bindModelToViewAndActions() {
-		model.addListener(m -> syncAllFromModel());
-		view.setOnDocumentModified(() -> {
-			DocumentTab current = model.getActiveTab();
-			if (current != null) {
-				view.flushActiveEditorContent(current);
-			}
-			model.setDirty(true);
-		});
+	private void bindViewCallbacks() {
+		view.setOnDocumentModified(this::syncSaveActionState);
+		view.setOnPreferencesChanged(this::savePreferencesQuietly);
 		view.setOnTabSelected(index -> {
-			DocumentTab current = model.getActiveTab();
-			if (current != null) {
-				view.flushActiveEditorContent(current);
+			DocumentTab previous = view.getTabAt(index);
+			if (previous != null) {
+				view.flushEditorContent(previous);
 			}
-			model.setActiveTabIndex(index);
+			syncSaveActionState();
 		});
 		view.setOnTabClosed(this::closeTabWithConfirmation);
+		view.addWindowListener(new WindowAdapter() {
+			@Override
+			public void windowClosing(WindowEvent e) {
+				savePreferencesQuietly();
+			}
+		});
 	}
 
-	private void syncAllFromModel() {
-		view.applyModel(model);
-		actionManager.setSelected("view.folding", model.isCodeFoldingEnabled());
-		actionManager.setSelected("view.wordWrap", model.isWordWrapEnabled());
-		actionManager.setEnabled("file.save", model.isDirty());
+	private void savePreferencesQuietly() {
+		try {
+			view.getPreferences().save();
+		} catch (IOException ex) {
+			LOGGER.warn("Impossible d'enregistrer les préférences dans {}", EditorPreferences.defaultIniPath(), ex);
+		}
+	}
+
+	private void syncActionStates() {
+		actionManager.setSelected("view.folding", view.isCodeFoldingEnabled());
+		actionManager.setSelected("view.wordWrap", view.isWordWrapEnabled());
+		syncSaveActionState();
 		syncIndentationActions();
+	}
+
+	private void syncSaveActionState() {
+		DocumentTab active = view.getActiveTab();
+		actionManager.setEnabled("file.save", active != null && active.isDirty());
 	}
 
 	private void syncIndentationActions() {
@@ -206,16 +224,18 @@ public class EditorController {
 	}
 
 	private void newDocument() {
-		view.setCode("");
-		model.setDocumentTitle("Nouveau document");
-		model.setLanguage(SyntaxLanguage.PLAIN_TEXT);
-		model.setDirty(false);
+		DocumentTab current = view.getActiveTab();
+		if (current != null) {
+			view.flushEditorContent(current);
+		}
+		view.addNewTab();
+		syncSaveActionState();
 	}
 
 	private void openDocument() {
-		DocumentTab current = model.getActiveTab();
+		DocumentTab current = view.getActiveTab();
 		if (current != null) {
-			view.flushActiveEditorContent(current);
+			view.flushEditorContent(current);
 		}
 
 		JFileChooser chooser = new JFileChooser();
@@ -237,18 +257,13 @@ public class EditorController {
 			DocumentIoService.LoadedDocument loaded = ioService.readDocument(target, selectedCharset);
 			SyntaxLanguage detected = ioService.detectLanguage(target);
 
-			DocumentTab tab = (current != null && !current.isDirty() && current.getFilePath() == null
-					&& view.getCode().isEmpty()) ? current : model.addNewTab();
+			boolean reuseSingleCleanTab = view.getTabCount() == 1 && current != null && !current.isDirty()
+					&& current.getFilePath() == null && current.getContent().isEmpty();
 
-			tab.setFilePath(target);
-			tab.setContent(loaded.content());
-			tab.setLanguage(detected);
-			tab.setLineEnding(loaded.lineEnding());
-			tab.setDirty(false);
+			DocumentTab tab = reuseSingleCleanTab ? current : view.addNewTab();
 			fileCharsets.put(target, selectedCharset);
-
-			view.setCode(loaded.content());
-			model.notifyChanged();
+			view.loadDocumentIntoTab(tab, target, loaded.content(), detected, loaded.lineEnding(), false);
+			syncSaveActionState();
 		} catch (IOException ex) {
 			JOptionPane.showMessageDialog(view, "Impossible d'ouvrir le fichier : " + ex.getMessage(),
 					"Erreur d'ouverture", JOptionPane.ERROR_MESSAGE);
@@ -256,11 +271,11 @@ public class EditorController {
 	}
 
 	private void saveDocumentAs() {
-		DocumentTab current = model.getActiveTab();
+		DocumentTab current = view.getActiveTab();
 		if (current == null) {
 			return;
 		}
-		view.flushActiveEditorContent(current);
+		view.flushEditorContent(current);
 
 		JFileChooser chooser = new JFileChooser();
 		if (current.getFilePath() != null) {
@@ -282,13 +297,13 @@ public class EditorController {
 	}
 
 	private void closeTabWithConfirmation(int index) {
-		if (index < 0 || index >= model.getTabs().size()) {
+		DocumentTab tab = view.getTabAt(index);
+		if (tab == null) {
 			return;
 		}
-		DocumentTab tab = model.getTabs().get(index);
 		if (tab.isDirty()) {
-			if (index == model.getActiveTabIndex()) {
-				view.flushActiveEditorContent(tab);
+			if (index == view.getActiveTabIndex()) {
+				view.flushEditorContent(tab);
 			}
 			int choice = JOptionPane.showConfirmDialog(view,
 					"Le document « " + tab.getTitle() + " » a été modifié. Enregistrer avant de fermer ?",
@@ -318,15 +333,16 @@ public class EditorController {
 		if (tab.getFilePath() != null) {
 			fileCharsets.remove(tab.getFilePath());
 		}
-		model.closeTab(index);
+		view.removeTabAt(index);
+		syncSaveActionState();
 	}
 
 	private void saveDocument() {
-		DocumentTab current = model.getActiveTab();
+		DocumentTab current = view.getActiveTab();
 		if (current == null) {
 			return;
 		}
-		view.flushActiveEditorContent(current);
+		view.flushEditorContent(current);
 
 		if (current.getFilePath() == null) {
 			saveDocumentAs();
@@ -368,13 +384,10 @@ public class EditorController {
 			fileCharsets.remove(tab.getFilePath());
 		}
 		fileCharsets.put(target, usedCharset);
-		tab.setLanguage(ioService.detectLanguage(target));
 		tab.setFilePath(target);
+		tab.setLanguage(ioService.detectLanguage(target));
 		tab.setDirty(false);
-		if (tab == model.getActiveTab()) {
-			model.setDocumentTitle(tab.getTitle());
-			model.setDirty(false);
-		}
-		model.notifyChanged();
+		view.updateTabMeta(tab);
+		syncSaveActionState();
 	}
 }

@@ -85,16 +85,16 @@ public class DocumentTab {
 		if (this == o) {
 			return true;
 		}
-		if (!(o instanceof DocumentTab)) {
+		if (!(o instanceof DocumentTab other)) {
 			return false;
 		}
-		DocumentTab other = (DocumentTab) o;
 		return dirty == other.dirty && Objects.equals(title, other.title) && Objects.equals(content, other.content)
-				&& language == other.language && Objects.equals(filePath, other.filePath);
+				&& language == other.language && Objects.equals(filePath, other.filePath)
+				&& lineEnding == other.lineEnding;
 	}
 
 	@Override
 	public int hashCode() {
-		return Objects.hash(title, content, dirty, language, filePath);
+		return Objects.hash(title, content, dirty, language, filePath, lineEnding);
 	}
 }

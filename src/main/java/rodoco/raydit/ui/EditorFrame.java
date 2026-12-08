@@ -8,7 +8,9 @@ import java.awt.Taskbar;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.Charset;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -32,14 +34,13 @@ import org.fife.ui.rtextarea.RTextScrollPane;
 import rodoco.raydit.controller.ActionManager;
 import rodoco.raydit.main.Raydit;
 import rodoco.raydit.model.DocumentTab;
-import rodoco.raydit.model.EditorModel;
+import rodoco.raydit.model.EditorPreferences;
 import rodoco.raydit.model.LineEnding;
 import rodoco.raydit.model.SyntaxLanguage;
 
 public class EditorFrame extends JFrame {
 
 	private static final long serialVersionUID = 5338948734963459563L;
-	private static final int DEFAULT_TAB_SIZE = 4;
 
 	private static final class EditorPaneEntry {
 		final RSyntaxTextArea textArea;
@@ -50,10 +51,8 @@ public class EditorFrame extends JFrame {
 		EditorPaneEntry(RSyntaxTextArea textArea, RTextScrollPane scrollPane, DocumentListener documentListener,
 				CaretListener caretListener) {
 			this.textArea = textArea;
-			
-			textArea.setWhitespaceVisible(true);
-			textArea.setEOLMarkersVisible(true);
-			
+			this.textArea.setWhitespaceVisible(true);
+			this.textArea.setEOLMarkersVisible(true);
 			this.scrollPane = scrollPane;
 			this.documentListener = documentListener;
 			this.caretListener = caretListener;
@@ -61,44 +60,53 @@ public class EditorFrame extends JFrame {
 	}
 
 	private final EditorUiBuilder uiBuilder;
+	private final EditorPreferences preferences;
 	private final JTabbedPane tabbedPane;
 	private final JButton addTabButton;
+	private final List<DocumentTab> tabs = new ArrayList<>();
 	private final Map<DocumentTab, EditorPaneEntry> tabEditors = new IdentityHashMap<>();
 
 	private StatusBar statusBar;
-	private LineEnding activeLineEnding = LineEnding.LF;
-	private boolean tabsEmulated = false;
-	private int tabSize = DEFAULT_TAB_SIZE;
-	private boolean updatingFromModel;
-	private boolean syncingTabs;
-	private boolean updatingTextProgrammatically;
+	private int nextUntitledNumber = 1;
+	private boolean updatingProgrammatically;
+	private boolean syncingSelection;
 
 	private Runnable onDocumentModified;
+	private Runnable onPreferencesChanged;
 	private IntConsumer onTabSelected;
 	private IntConsumer onTabClosed;
 
 	public EditorFrame() {
-		this(new ActionManager());
+		this(new ActionManager(), new EditorPreferences());
 	}
 
 	public EditorFrame(ActionManager actionManager) {
-		this(actionManager, new EditorUiBuilder(Objects.requireNonNull(actionManager, "actionManager requis")));
+		this(actionManager, new EditorUiBuilder(Objects.requireNonNull(actionManager, "actionManager requis")),
+				new EditorPreferences());
 	}
 
-	public EditorFrame(ActionManager actionManager, EditorUiBuilder uiBuilder) {
-		this.uiBuilder = Objects.requireNonNull(uiBuilder, "uiBuilder requis");
+	public EditorFrame(ActionManager actionManager, EditorPreferences preferences) {
+		this(actionManager, new EditorUiBuilder(Objects.requireNonNull(actionManager, "actionManager requis")),
+				preferences);
+	}
 
-		setTitle("Raydit — Nouveau document 1");
+	public EditorFrame(ActionManager actionManager, EditorUiBuilder uiBuilder, EditorPreferences preferences) {
+		this.uiBuilder = Objects.requireNonNull(uiBuilder, "uiBuilder requis");
+		this.preferences = (preferences != null) ? preferences : new EditorPreferences();
+
+		setTitle("Raydit");
 		setDefaultCloseOperation(EXIT_ON_CLOSE);
 
 		tabbedPane = uiBuilder.createTabbedPane();
 		tabbedPane.addChangeListener(e -> {
-			if (!syncingTabs && onTabSelected != null) {
+			if (!syncingSelection) {
 				int selected = tabbedPane.getSelectedIndex();
-				if (selected >= 0) {
+				refreshWindowTitle();
+				refreshStatusBar();
+				if (selected >= 0 && onTabSelected != null) {
 					onTabSelected.accept(selected);
-					focusActiveEditorLater();
 				}
+				focusActiveEditorLater();
 			}
 		});
 
@@ -109,42 +117,290 @@ public class EditorFrame extends JFrame {
 		setContentPane(contentPane);
 
 		setMinimumSize(new Dimension(600, 400));
-		setSize(1000, 700);
-		setLocationRelativeTo(null);
+		setSize(this.preferences.getWindowWidth(), this.preferences.getWindowHeight());
+		setSize(this.preferences.getWindowWidth(), this.preferences.getWindowHeight());
+		applySavedWindowLocation();
+
+		addNewTab();
+	}
+
+	public EditorPreferences getPreferences() {
+		preferences.setWindowWidth(getWidth());
+		preferences.setWindowHeight(getHeight());
+		if (isShowing()) {
+			preferences.setWindowX(getX());
+			preferences.setWindowY(getY());
+		}
+		return preferences;
+	}
+
+	public void setOnPreferencesChanged(Runnable onPreferencesChanged) {
+		this.onPreferencesChanged = onPreferencesChanged;
+	}
+
+	private void notifyPreferencesChanged() {
+		if (onPreferencesChanged != null) {
+			onPreferencesChanged.run();
+		}
+	}
+
+	public String nextUntitledTitle() {
+		return "Nouveau document " + (nextUntitledNumber++);
+	}
+
+	public List<DocumentTab> getTabs() {
+		return Collections.unmodifiableList(tabs);
+	}
+
+	public int getTabCount() {
+		return tabs.size();
+	}
+
+	public int getActiveTabIndex() {
+		return tabbedPane.getSelectedIndex();
+	}
+
+	public DocumentTab getTabAt(int index) {
+		if (index < 0 || index >= tabs.size()) {
+			return null;
+		}
+		return tabs.get(index);
+	}
+
+	public DocumentTab getActiveTab() {
+		return getTabAt(getActiveTabIndex());
+	}
+
+	public DocumentTab addNewTab() {
+		DocumentTab tab = new DocumentTab(nextUntitledTitle());
+		return insertTab(tabs.size(), tab, true);
+	}
+
+	public DocumentTab insertTab(int index, DocumentTab tab, boolean select) {
+		int targetIndex = Math.max(0, Math.min(index, tabs.size()));
+		tabs.add(targetIndex, tab);
+
+		EditorPaneEntry entry = createEditorPaneEntry(tab);
+		tabEditors.put(tab, entry);
+
+		syncingSelection = true;
+		try {
+			tabbedPane.insertTab(tab.getTitle(), null, entry.scrollPane, null, targetIndex);
+			updateTabHeaderAt(targetIndex, tab);
+			if (select) {
+				tabbedPane.setSelectedIndex(targetIndex);
+			}
+		} finally {
+			syncingSelection = false;
+		}
+
+		if (!tab.getContent().isEmpty()) {
+			setTextProgrammatically(entry.textArea, tab.getContent());
+			entry.textArea.discardAllEdits();
+		}
+
+		refreshWindowTitle();
+		refreshStatusBar();
+		focusActiveEditorLater();
+		return tab;
+	}
+
+	public void removeTabAt(int index) {
+		if (index < 0 || index >= tabs.size()) {
+			return;
+		}
+		DocumentTab removed = tabs.remove(index);
+		EditorPaneEntry entry = tabEditors.remove(removed);
+		if (entry != null) {
+			entry.textArea.getDocument().removeDocumentListener(entry.documentListener);
+			entry.textArea.removeCaretListener(entry.caretListener);
+		}
+
+		syncingSelection = true;
+		try {
+			tabbedPane.removeTabAt(index);
+			if (tabs.isEmpty()) {
+				nextUntitledNumber = 1;
+				DocumentTab fresh = new DocumentTab(nextUntitledTitle());
+				tabs.add(fresh);
+				EditorPaneEntry freshEntry = createEditorPaneEntry(fresh);
+				tabEditors.put(fresh, freshEntry);
+				tabbedPane.insertTab(fresh.getTitle(), null, freshEntry.scrollPane, null, 0);
+				updateTabHeaderAt(0, fresh);
+				tabbedPane.setSelectedIndex(0);
+			} else {
+				int nextIndex = Math.min(index, tabs.size() - 1);
+				tabbedPane.setSelectedIndex(nextIndex);
+			}
+		} finally {
+			syncingSelection = false;
+		}
+
+		refreshWindowTitle();
+		refreshStatusBar();
+		focusActiveEditorLater();
+	}
+
+	public void loadDocumentIntoTab(DocumentTab tab, Path filePath, String content, SyntaxLanguage language,
+			LineEnding lineEnding, boolean dirty) {
+		if (tab == null) {
+			return;
+		}
+		EditorPaneEntry entry = tabEditors.get(tab);
+		if (entry == null) {
+			return;
+		}
+
+		tab.setFilePath(filePath);
+		tab.setContent(content);
+		tab.setLanguage(language);
+		tab.setLineEnding(lineEnding);
+		tab.setDirty(dirty);
+
+		updatingProgrammatically = true;
+		try {
+			if (language != null
+					&& !Objects.equals(entry.textArea.getSyntaxEditingStyle(), language.getSyntaxStyle())) {
+				entry.textArea.setSyntaxEditingStyle(language.getSyntaxStyle());
+			}
+			entry.textArea.setText(tab.getContent());
+			entry.textArea.setCaretPosition(0);
+			entry.textArea.discardAllEdits();
+		} finally {
+			updatingProgrammatically = false;
+		}
+
+		int idx = tabs.indexOf(tab);
+		if (idx >= 0) {
+			syncingSelection = true;
+			try {
+				tabbedPane.setTitleAt(idx, tab.getTitle());
+				updateTabHeaderAt(idx, tab);
+				tabbedPane.setSelectedIndex(idx);
+			} finally {
+				syncingSelection = false;
+			}
+		}
+
+		refreshWindowTitle();
+		refreshStatusBar();
+		focusActiveEditorLater();
+	}
+
+	public void updateTabMeta(DocumentTab tab) {
+		if (tab == null) {
+			return;
+		}
+		int idx = tabs.indexOf(tab);
+		if (idx >= 0) {
+			tabbedPane.setTitleAt(idx, tab.getTitle());
+			updateTabHeaderAt(idx, tab);
+		}
+		refreshWindowTitle();
+		refreshStatusBar();
+	}
+
+	private void updateTabHeaderAt(int index, DocumentTab tab) {
+		EditorPaneEntry entry = tabEditors.get(tab);
+		tabbedPane.setTabComponentAt(index, uiBuilder.createTabHeaderComponent(tab.getTitle(), tab.isDirty(), () -> {
+			int currentIdx = entry != null ? tabbedPane.indexOfComponent(entry.scrollPane) : index;
+			if (currentIdx >= 0 && onTabClosed != null) {
+				onTabClosed.accept(currentIdx);
+			}
+		}));
+	}
+
+	public void refreshWindowTitle() {
+		DocumentTab active = getActiveTab();
+		if (active == null) {
+			setTitle("Raydit");
+			return;
+		}
+		String prefix = active.isDirty() ? "*" : "";
+		setTitle("Raydit — " + prefix + active.getTitle());
+	}
+
+	public boolean isCodeFoldingEnabled() {
+		return preferences.isCodeFoldingEnabled();
+	}
+
+	public void setCodeFoldingEnabled(boolean enabled) {
+		preferences.setCodeFoldingEnabled(enabled);
+		for (EditorPaneEntry entry : tabEditors.values()) {
+			entry.textArea.setCodeFoldingEnabled(enabled);
+			entry.scrollPane.setFoldIndicatorEnabled(enabled);
+		}
+		notifyPreferencesChanged();
+	}
+
+	public boolean isWordWrapEnabled() {
+		return preferences.isWordWrapEnabled();
+	}
+
+	public void setWordWrapEnabled(boolean enabled) {
+		preferences.setWordWrapEnabled(enabled);
+		for (EditorPaneEntry entry : tabEditors.values()) {
+			entry.textArea.setLineWrap(enabled);
+		}
+		notifyPreferencesChanged();
 	}
 
 	public boolean isTabsEmulated() {
-		return tabsEmulated;
+		return preferences.isTabsEmulated();
 	}
 
 	public void setTabsEmulated(boolean tabsEmulated) {
-		this.tabsEmulated = tabsEmulated;
+		preferences.setTabsEmulated(tabsEmulated);
 		for (EditorPaneEntry entry : tabEditors.values()) {
 			if (entry.textArea.getTabsEmulated() != tabsEmulated) {
 				entry.textArea.setTabsEmulated(tabsEmulated);
 			}
 		}
+		notifyPreferencesChanged();
 	}
 
 	public int getTabSize() {
-		return tabSize;
+		return preferences.getTabSize();
 	}
 
 	public void setTabSize(int tabSize) {
 		if (tabSize <= 0) {
 			return;
 		}
-		this.tabSize = tabSize;
+		preferences.setTabSize(tabSize);
 		for (EditorPaneEntry entry : tabEditors.values()) {
 			if (entry.textArea.getTabSize() != tabSize) {
 				entry.textArea.setTabSize(tabSize);
 			}
 		}
+		notifyPreferencesChanged();
+	}
+
+	public void setActiveLanguage(SyntaxLanguage lang) {
+		DocumentTab active = getActiveTab();
+		EditorPaneEntry entry = active != null ? tabEditors.get(active) : null;
+		if (active == null || entry == null) {
+			return;
+		}
+		SyntaxLanguage effective = (lang != null) ? lang : SyntaxLanguage.PLAIN_TEXT;
+		active.setLanguage(effective);
+
+		updatingProgrammatically = true;
+		try {
+			if (!Objects.equals(entry.textArea.getSyntaxEditingStyle(), effective.getSyntaxStyle())) {
+				entry.textArea.setSyntaxEditingStyle(effective.getSyntaxStyle());
+			}
+		} finally {
+			updatingProgrammatically = false;
+		}
+		refreshStatusBar();
 	}
 
 	private void applyTabSettings(RSyntaxTextArea area) {
-		area.setTabsEmulated(tabsEmulated);
-		area.setTabSize(tabSize);
+		area.setTabsEmulated(preferences.isTabsEmulated());
+		area.setTabSize(preferences.getTabSize());
+		area.setCodeFoldingEnabled(preferences.isCodeFoldingEnabled());
+		area.setLineWrap(preferences.isWordWrapEnabled());
 	}
 
 	public void focusActiveEditor() {
@@ -158,13 +414,13 @@ public class EditorFrame extends JFrame {
 		SwingUtilities.invokeLater(this::focusActiveEditor);
 	}
 
-	public void flushActiveEditorContent(DocumentTab activeTab) {
-		if (activeTab == null) {
+	public void flushEditorContent(DocumentTab tab) {
+		if (tab == null) {
 			return;
 		}
-		EditorPaneEntry entry = tabEditors.get(activeTab);
+		EditorPaneEntry entry = tabEditors.get(tab);
 		if (entry != null) {
-			activeTab.setContent(entry.textArea.getText());
+			tab.setContent(entry.textArea.getText());
 		}
 	}
 
@@ -184,152 +440,25 @@ public class EditorFrame extends JFrame {
 		this.onTabClosed = onTabClosed;
 	}
 
-	private void notifyModified() {
-		if (!updatingTextProgrammatically && onDocumentModified != null) {
-			onDocumentModified.run();
-		}
+	public boolean isUpdatingProgrammatically() {
+		return updatingProgrammatically;
 	}
 
-	public void applyModel(EditorModel model) {
-		if (model == null) {
-			return;
-		}
-
-		syncTabsWithModel(model);
-
-		for (EditorPaneEntry entry : tabEditors.values()) {
-			applyTabSettings(entry.textArea);
-		}
-
-		String prefix = model.isDirty() ? "*" : "";
-		setTitle("Raydit — " + prefix + model.getDocumentTitle());
-
-		EditorPaneEntry activeEntry = getActiveEntry(model);
-		if (activeEntry == null) {
-			return;
-		}
-
-		RSyntaxTextArea activeArea = activeEntry.textArea;
-		RTextScrollPane activeScroll = activeEntry.scrollPane;
-
-		activeArea.setCodeFoldingEnabled(model.isCodeFoldingEnabled());
-		activeScroll.setFoldIndicatorEnabled(model.isCodeFoldingEnabled());
-		activeArea.setLineWrap(model.isWordWrapEnabled());
-
-		SyntaxLanguage lang = model.getLanguage();
-		LineEnding ending = model.getLineEnding();
-		this.activeLineEnding = (ending != null) ? ending : LineEnding.LF;
-
-		if (lang != null) {
-			String targetStyle = lang.getSyntaxStyle();
-			if (!Objects.equals(activeArea.getSyntaxEditingStyle(), targetStyle)) {
-				activeArea.setSyntaxEditingStyle(targetStyle);
+	private void notifyModified(DocumentTab tab) {
+		if (!updatingProgrammatically && tab != null) {
+			if (!tab.isDirty()) {
+				tab.setDirty(true);
+				updateTabHeaderAt(tabs.indexOf(tab), tab);
+				refreshWindowTitle();
 			}
-		}
-
-		if (statusBar != null) {
-			updatingFromModel = true;
-			try {
-				if (lang != null) {
-					statusBar.setLanguage(lang);
-				}
-				statusBar.setEolStyle(this.activeLineEnding.label());
-				statusBar.setCharset(Charset.defaultCharset());
-			} finally {
-				updatingFromModel = false;
+			if (onDocumentModified != null) {
+				onDocumentModified.run();
 			}
-		}
-
-		refreshStatusBar();
-		focusActiveEditorLater();
-	}
-
-	private void syncTabsWithModel(EditorModel model) {
-		List<DocumentTab> modelTabs = model.getTabs();
-
-		syncingTabs = true;
-		try {
-			List<DocumentTab> removedTabs = new ArrayList<>();
-			for (DocumentTab existingTab : tabEditors.keySet()) {
-				if (!modelTabs.contains(existingTab)) {
-					removedTabs.add(existingTab);
-				}
-			}
-			for (DocumentTab removed : removedTabs) {
-				EditorPaneEntry entry = tabEditors.remove(removed);
-				if (entry != null) {
-					entry.textArea.getDocument().removeDocumentListener(entry.documentListener);
-					entry.textArea.removeCaretListener(entry.caretListener);
-					int idx = tabbedPane.indexOfComponent(entry.scrollPane);
-					if (idx >= 0) {
-						tabbedPane.removeTabAt(idx);
-					}
-				}
-			}
-
-			for (int i = 0; i < modelTabs.size(); i++) {
-				DocumentTab tab = modelTabs.get(i);
-				EditorPaneEntry entry = tabEditors.computeIfAbsent(tab, this::createEditorPaneEntry);
-
-				int existingIndex = tabbedPane.indexOfComponent(entry.scrollPane);
-				if (existingIndex == -1) {
-					tabbedPane.addTab(tab.getTitle(), entry.scrollPane);
-					existingIndex = tabbedPane.indexOfComponent(entry.scrollPane);
-				} else if (existingIndex != i) {
-					tabbedPane.removeTabAt(existingIndex);
-					tabbedPane.insertTab(tab.getTitle(), null, entry.scrollPane, null, i);
-					existingIndex = i;
-				} else {
-					tabbedPane.setTitleAt(existingIndex, tab.getTitle());
-				}
-
-				tabbedPane.setTabComponentAt(existingIndex,
-						uiBuilder.createTabHeaderComponent(tab.getTitle(), tab.isDirty(), () -> {
-							int currentIdx = tabbedPane.indexOfComponent(entry.scrollPane);
-							if (currentIdx >= 0 && onTabClosed != null) {
-								onTabClosed.accept(currentIdx);
-							}
-						}));
-			}
-
-			int activeIndex = model.getActiveTabIndex();
-			if (activeIndex >= 0 && activeIndex < tabbedPane.getTabCount()
-					&& tabbedPane.getSelectedIndex() != activeIndex) {
-				tabbedPane.setSelectedIndex(activeIndex);
-			}
-
-			DocumentTab activeTab = model.getActiveTab();
-			if (activeTab != null) {
-				EditorPaneEntry activeEntry = tabEditors.get(activeTab);
-				if (activeEntry != null) {
-					SyntaxLanguage lang = activeTab.getLanguage();
-					if (lang != null) {
-						String targetStyle = lang.getSyntaxStyle();
-						if (!Objects.equals(activeEntry.textArea.getSyntaxEditingStyle(), targetStyle)) {
-							activeEntry.textArea.setSyntaxEditingStyle(targetStyle);
-						}
-					}
-
-					String targetContent = activeTab.getContent() != null ? activeTab.getContent() : "";
-					if (!activeEntry.textArea.getText().equals(targetContent)) {
-						int caretPos = Math.min(activeEntry.textArea.getCaretPosition(), targetContent.length());
-						boolean wasEmptyBeforeLoad = activeEntry.textArea.getText().isEmpty() && !activeTab.isDirty();
-						setTextProgrammatically(activeEntry.textArea, targetContent);
-						activeEntry.textArea.setCaretPosition(caretPos);
-						if (wasEmptyBeforeLoad) {
-							activeEntry.textArea.discardAllEdits();
-						}
-					}
-				}
-			}
-		} finally {
-			syncingTabs = false;
 		}
 	}
 
 	private EditorPaneEntry createEditorPaneEntry(DocumentTab tab) {
 		RSyntaxTextArea area = new RSyntaxTextArea(24, 80);
-		area.setCodeFoldingEnabled(true);
 		area.setAntiAliasingEnabled(true);
 		area.setSyntaxEditingStyle(tab.getLanguage().getSyntaxStyle());
 
@@ -345,24 +474,24 @@ public class EditorFrame extends JFrame {
 		applyTabSettings(area);
 
 		RTextScrollPane scroll = new RTextScrollPane(area);
-		scroll.setFoldIndicatorEnabled(true);
+		scroll.setFoldIndicatorEnabled(preferences.isCodeFoldingEnabled());
 
 		DocumentListener docListener = new DocumentListener() {
 			@Override
 			public void insertUpdate(DocumentEvent e) {
-				notifyModified();
+				notifyModified(tab);
 				refreshStatusBarForEditor(area);
 			}
 
 			@Override
 			public void removeUpdate(DocumentEvent e) {
-				notifyModified();
+				notifyModified(tab);
 				refreshStatusBarForEditor(area);
 			}
 
 			@Override
 			public void changedUpdate(DocumentEvent e) {
-				notifyModified();
+				notifyModified(tab);
 				refreshStatusBarForEditor(area);
 			}
 		};
@@ -379,24 +508,11 @@ public class EditorFrame extends JFrame {
 		return new EditorPaneEntry(area, scroll, docListener, caretListener);
 	}
 
-	private EditorPaneEntry getActiveEntry(EditorModel model) {
-		DocumentTab activeTab = model.getActiveTab();
-		if (activeTab != null && tabEditors.containsKey(activeTab)) {
-			return tabEditors.get(activeTab);
-		}
-		int idx = tabbedPane.getSelectedIndex();
-		if (idx >= 0 && idx < tabbedPane.getTabCount()) {
-			Component comp = tabbedPane.getComponentAt(idx);
-			for (EditorPaneEntry entry : tabEditors.values()) {
-				if (entry.scrollPane == comp) {
-					return entry;
-				}
-			}
-		}
-		return null;
-	}
-
 	private RSyntaxTextArea getActiveTextArea() {
+		DocumentTab active = getActiveTab();
+		if (active != null && tabEditors.containsKey(active)) {
+			return tabEditors.get(active).textArea;
+		}
 		int idx = tabbedPane.getSelectedIndex();
 		if (idx >= 0 && idx < tabbedPane.getTabCount()) {
 			Component comp = tabbedPane.getComponentAt(idx);
@@ -410,11 +526,11 @@ public class EditorFrame extends JFrame {
 	}
 
 	private void setTextProgrammatically(RSyntaxTextArea area, String text) {
-		updatingTextProgrammatically = true;
+		updatingProgrammatically = true;
 		try {
 			area.setText(text != null ? text : "");
 		} finally {
-			updatingTextProgrammatically = false;
+			updatingProgrammatically = false;
 		}
 	}
 
@@ -472,10 +588,6 @@ public class EditorFrame extends JFrame {
 		}
 	}
 
-	public boolean isUpdatingFromModel() {
-		return updatingFromModel;
-	}
-
 	public StatusBar getStatusBar() {
 		return statusBar;
 	}
@@ -492,13 +604,22 @@ public class EditorFrame extends JFrame {
 		repaint();
 	}
 
-	/**
-	 * Rafraîchit statistiques, position du curseur, fin de ligne et mode INS/OVR si
-	 * l'éditeur passé en paramètre est bien l'éditeur actif.
-	 */
 	private void refreshStatusBarForEditor(RSyntaxTextArea editor) {
 		if (statusBar == null || editor == null || editor != getActiveTextArea()) {
 			return;
+		}
+
+		DocumentTab activeTab = getActiveTab();
+		SyntaxLanguage lang = activeTab != null ? activeTab.getLanguage() : SyntaxLanguage.PLAIN_TEXT;
+		LineEnding ending = activeTab != null ? activeTab.getLineEnding() : LineEnding.LF;
+
+		updatingProgrammatically = true;
+		try {
+			statusBar.setLanguage(lang);
+			statusBar.setEolStyle(ending.label());
+			statusBar.setCharset(Charset.defaultCharset());
+		} finally {
+			updatingProgrammatically = false;
 		}
 
 		int length = editor.getDocument().getLength();
@@ -515,7 +636,6 @@ public class EditorFrame extends JFrame {
 			col = 1;
 		}
 		statusBar.setCaretPosition(line, col, caretPos + 1);
-		statusBar.setEolStyle(activeLineEnding.label());
 
 		boolean overwrite = false;
 		try {
@@ -530,15 +650,11 @@ public class EditorFrame extends JFrame {
 		statusBar.setOverwriteMode(overwrite);
 	}
 
-	/**
-	 * Force la mise à jour complète de la barre d'état à partir de l'éditeur actif.
-	 */
 	public void refreshStatusBar() {
 		refreshStatusBarForEditor(getActiveTextArea());
 	}
 
 	public void applyApplicationIcon() {
-
 		Image icon = uiBuilder.loadApplicationIcon();
 		if (icon == null) {
 			return;
@@ -558,4 +674,32 @@ public class EditorFrame extends JFrame {
 		}
 	}
 
+	private void applySavedWindowLocation() {
+		if (!preferences.hasWindowLocation()) {
+			setLocationRelativeTo(null);
+			return;
+		}
+		int x = preferences.getWindowX();
+		int y = preferences.getWindowY();
+		if (isLocationOnScreen(x, y, getWidth(), getHeight())) {
+			setLocation(x, y);
+		} else {
+			setLocationRelativeTo(null);
+		}
+	}
+
+	private static boolean isLocationOnScreen(int x, int y, int width, int height) {
+		if (java.awt.GraphicsEnvironment.isHeadless()) {
+			return true;
+		}
+		java.awt.Rectangle windowBounds = new java.awt.Rectangle(x, y, Math.max(100, width), Math.max(100, height));
+		for (java.awt.GraphicsDevice gd : java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment()
+				.getScreenDevices()) {
+			java.awt.Rectangle screenBounds = gd.getDefaultConfiguration().getBounds();
+			if (screenBounds.intersects(windowBounds)) {
+				return true;
+			}
+		}
+		return false;
+	}
 }

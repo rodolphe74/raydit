@@ -11,7 +11,7 @@ import com.formdev.flatlaf.FlatDarkLaf;
 
 import rodoco.raydit.controller.ActionManager;
 import rodoco.raydit.controller.EditorController;
-import rodoco.raydit.model.EditorModel;
+import rodoco.raydit.model.EditorPreferences;
 import rodoco.raydit.syntax.CmakeTokenMaker;
 import rodoco.raydit.syntax.PovRayTokenMaker;
 import rodoco.raydit.ui.EditorFrame;
@@ -33,12 +33,12 @@ public class Raydit {
 			FlatDarkLaf.setup();
 
 			registerCustomSyntaxStyles();
-			EditorModel model = new EditorModel();
+			EditorPreferences preferences = EditorPreferences.loadOrDefault();
 			ActionManager actionManager = new ActionManager();
 			EditorUiBuilder uiBuilder = new EditorUiBuilder(actionManager);
-			EditorFrame frame = new EditorFrame(actionManager, uiBuilder);
+			EditorFrame frame = new EditorFrame(actionManager, uiBuilder, preferences);
 
-			new EditorController(model, actionManager, frame, uiBuilder);
+			new EditorController(actionManager, frame, uiBuilder);
 
 			frame.setVisible(true);
 		});
